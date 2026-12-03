@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import telebot
 import threading
@@ -5,10 +6,25 @@ import time
 from datetime import datetime, timedelta
 from telebot import types
 
-TOKEN = '8596365651:AAEFsEmB2S0dUcivYmc3yt4e94uOZJ76d7A'
-MASTER_ID = 1496330005
+TOKEN = os.getenv("BOT_TOKEN", "PASTE_NEW_TOKEN_HERE")
+MASTER_IDS = (1496330005, 1152687366)
 
 bot = telebot.TeleBot(TOKEN)
+
+def notify_admins(text, **kwargs):
+    for admin_id in MASTER_IDS:
+        try:
+            bot.send_message(admin_id, text, **kwargs)
+        except Exception as exc:
+            print(f"Admin notification failed: {admin_id}: {type(exc).__name__}")
+
+
+def admin_allowed(call):
+    if call.from_user.id in MASTER_IDS and call.message and call.message.chat.id == call.from_user.id:
+        return True
+    bot.answer_callback_query(call.id, "Нет доступа", show_alert=True)
+    return False
+
 
 # ================= BASE DATA MANAGEMENT =================
 def init_db():
@@ -94,7 +110,7 @@ def get_master_keyboard():
     keyboard.add(types.KeyboardButton("❌ Отменить запись"))
     return keyboard
 
-@bot.message_handler(func=lambda message: message.chat.id == MASTER_ID and message.text == "❌ Удалить окошко")
+@bot.message_handler(func=lambda message: message.chat.id in MASTER_IDS and message.text == "❌ Удалить окошко")
 def show_slots_for_delete(message):
     conn = sqlite3.connect('barbershop.db')
     cursor = conn.cursor()
@@ -115,12 +131,15 @@ def show_slots_for_delete(message):
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith('delete_'))
 def handle_delete_slot(call):
+    if not admin_allowed(call):
+        return
     slot_id = call.data.split('_')[1]
     bot.answer_callback_query(call.id)
 
     conn = sqlite3.connect('barbershop.db')
     cursor = conn.cursor()
-    cursor.execute("SELECT date_time FROM slots WHERE id = ?", (slot_id,))
+    cursor.execute("BEGIN IMMEDIATE")
+    cursor.execute("SELECT date_time FROM slots WHERE id = ? AND status = 'free'", (slot_id,))
     slot = cursor.fetchone()
     
     if slot:
@@ -140,7 +159,7 @@ def handle_delete_slot(call):
         
     conn.close()
 
-@bot.message_handler(func=lambda message: message.chat.id == MASTER_ID and message.text == "➕ Добавить окошко")
+@bot.message_handler(func=lambda message: message.chat.id in MASTER_IDS and message.text == "➕ Добавить окошко")
 def ask_slot_date(message):
     msg = bot.send_message(message.chat.id, "Введите *дату* для новых окошек в формате:\n*ДД.ММ* (например: `25.10`)", parse_mode="Markdown")
     bot.register_next_step_handler(msg, ask_slot_times)
@@ -214,6 +233,8 @@ def save_multiple_slots(message, date_text):
 
 @bot.callback_query_handler(func=lambda call: call.data in ['add_more_yes', 'add_more_no'])
 def handle_add_more(call):
+    if not admin_allowed(call):
+        return
     bot.answer_callback_query(call.id)
     
     if call.data == 'add_more_yes':
@@ -223,7 +244,7 @@ def handle_add_more(call):
         bot.send_message(call.message.chat.id, "Отлично! Возвращаемся в главное меню 👇", reply_markup=get_master_keyboard())
 
 # КРАСИВОЕ РАСПИСАНИЕ МАСТЕРА
-@bot.message_handler(func=lambda message: message.chat.id == MASTER_ID and message.text == "📋 Посмотреть записи")
+@bot.message_handler(func=lambda message: message.chat.id in MASTER_IDS and message.text == "📋 Посмотреть записи")
 def show_bookings(message):
     update_past_slots()
     conn = sqlite3.connect('barbershop.db')
@@ -296,7 +317,7 @@ def show_bookings(message):
     # Отправляем без Markdown, чтобы @никнеймы с подчеркиванием стали кликабельными ссылками
     bot.send_message(message.chat.id, response, parse_mode=None, reply_markup=keyboard)
 
-@bot.message_handler(func=lambda message: message.chat.id == MASTER_ID and message.text == "🗓 Свободные окошки")
+@bot.message_handler(func=lambda message: message.chat.id in MASTER_IDS and message.text == "🗓 Свободные окошки")
 def show_free_slots(message):
     conn = sqlite3.connect('barbershop.db')
     cursor = conn.cursor()
@@ -337,7 +358,7 @@ def get_client_keyboard():
     keyboard.add(types.KeyboardButton("🗓 Записаться"), types.KeyboardButton("💅 Мои записи"))
     return keyboard
 
-@bot.message_handler(func=lambda message: message.text == "🗓 Записаться" and message.chat.id != MASTER_ID)
+@bot.message_handler(func=lambda message: message.text == "🗓 Записаться" and message.chat.id not in MASTER_IDS)
 def show_client_slots_menu(message):
     update_past_slots()
     
@@ -347,7 +368,7 @@ def show_client_slots_menu(message):
     else:
         bot.send_message(message.chat.id, "К сожалению, сейчас нет свободных окошек для записи. Загляните чуть позже!")
 
-@bot.message_handler(func=lambda message: message.text == "💅 Мои записи" and message.chat.id != MASTER_ID)
+@bot.message_handler(func=lambda message: message.text == "💅 Мои записи" and message.chat.id not in MASTER_IDS)
 def show_client_history(message):
     update_past_slots()
     conn = sqlite3.connect('barbershop.db')
@@ -433,7 +454,7 @@ def handle_client_cancel(call):
             f"📅 Время: {slot_time}\n\n"
             "Окошко снова стало свободным и доступно для других клиенток."
         )
-        bot.send_message(MASTER_ID, master_msg, parse_mode="Markdown")
+        notify_admins(master_msg, parse_mode="Markdown")
     else:
         bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text="Запись не найдена. Возможно, она уже была отменена.")
         
@@ -441,7 +462,7 @@ def handle_client_cancel(call):
 
 @bot.message_handler(commands=['start'])
 def start_cmd(message):
-    if message.chat.id == MASTER_ID:
+    if message.chat.id in MASTER_IDS:
         bot.send_message(message.chat.id, "Привет, самая лучшая любимая дорогая девушка в мире!❤️❤️❤️\nя твой бот-раб))). Рад тебя видеть. Управляй окошками через меню 👇", reply_markup=get_master_keyboard())
     else:
         kb = get_client_slots_keyboard()
@@ -567,18 +588,25 @@ def execute_booking(chat_id, slot_id, slot_time, client_name, client_username, s
     btn_reject = types.InlineKeyboardButton(text="⛔️ Не подтвердить", callback_data=f"reject_{slot_id}")
     keyboard.add(btn_confirm, btn_reject)
 
-    bot.send_message(MASTER_ID, notification, parse_mode="Markdown", reply_markup=keyboard)
+    notify_admins(notification, parse_mode="Markdown", reply_markup=keyboard)
 
 # --- ОБРАБОТКА ЗАЯВОК МАСТЕРОМ ---
 @bot.callback_query_handler(func=lambda call: call.data.startswith('confirm_'))
 def handle_confirm(call):
+    if not admin_allowed(call):
+        return
     slot_id = call.data.split('_')[1]
-    bot.answer_callback_query(call.id, "Запись подтверждена!")
     
     conn = sqlite3.connect('barbershop.db')
     cursor = conn.cursor()
-    cursor.execute("UPDATE slots SET status = 'busy' WHERE id = ?", (slot_id,))
+    cursor.execute("BEGIN IMMEDIATE")
+    cursor.execute("UPDATE slots SET status = 'busy' WHERE id = ? AND status = 'pending'", (slot_id,))
+    if cursor.rowcount == 0:
+        conn.close()
+        bot.answer_callback_query(call.id, "Заявка уже обработана", show_alert=True)
+        return
     conn.commit()
+    bot.answer_callback_query(call.id, "Запись подтверждена!")
     
     cursor.execute("SELECT client_chat_id, s.date_time, b.service FROM bookings b JOIN slots s ON b.slot_id = s.id WHERE slot_id = ?", (slot_id,))
     info = cursor.fetchone()
@@ -624,22 +652,27 @@ def handle_confirm(call):
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith('reject_'))
 def handle_reject(call):
+    if not admin_allowed(call):
+        return
     slot_id = call.data.split('_')[1]
-    bot.answer_callback_query(call.id, "Запись отклонена!")
-    
-    new_text = call.message.text.replace("Статус: PENDING", "Статус: ❌ REJECTED")
-    bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=new_text, parse_mode=None)
-    
     conn = sqlite3.connect('barbershop.db')
     cursor = conn.cursor()
-    cursor.execute("SELECT client_chat_id, s.date_time, b.service FROM bookings b JOIN slots s ON b.slot_id = s.id WHERE slot_id = ?", (slot_id,))
+    cursor.execute("BEGIN IMMEDIATE")
+    cursor.execute("SELECT client_chat_id, s.date_time, b.service FROM bookings b JOIN slots s ON b.slot_id = s.id WHERE slot_id = ? AND s.status = 'pending'", (slot_id,))
     info = cursor.fetchone()
     
+    if not info:
+        conn.close()
+        bot.answer_callback_query(call.id, "Заявка уже обработана", show_alert=True)
+        return
     if info:
         client_chat_id, slot_time, service_name = info[0], info[1], info[2]
         cursor.execute("DELETE FROM bookings WHERE slot_id = ?", (slot_id,))
         cursor.execute("UPDATE slots SET status = 'free' WHERE id = ?", (slot_id,))
         conn.commit()
+        bot.answer_callback_query(call.id, "Запись отклонена!")
+        new_text = call.message.text.replace("Статус: PENDING", "Статус: ❌ REJECTED")
+        bot.edit_message_text(chat_id=call.message.chat.id, message_id=call.message.message_id, text=new_text, parse_mode=None)
         
         try:
             now = datetime.now()
@@ -667,7 +700,7 @@ def handle_reject(call):
     conn.close()
 
 # 1. Показываем список занятых окошек (с именами клиенток)
-@bot.message_handler(func=lambda message: message.chat.id == MASTER_ID and message.text == "❌ Отменить запись")
+@bot.message_handler(func=lambda message: message.chat.id in MASTER_IDS and message.text == "❌ Отменить запись")
 def show_busy_slots_for_cancel(message):
     conn = sqlite3.connect('barbershop.db')
     cursor = conn.cursor()
@@ -697,14 +730,17 @@ def show_busy_slots_for_cancel(message):
 #  Обрабатываем нажатие на кнопку отмены
 @bot.callback_query_handler(func=lambda call: call.data.startswith('cancel_'))
 def handle_cancel_booking(call):
+    if not admin_allowed(call):
+        return
     slot_id = call.data.split('_')[1]
     bot.answer_callback_query(call.id)
 
     conn = sqlite3.connect('barbershop.db')
     cursor = conn.cursor()
+    cursor.execute("BEGIN IMMEDIATE")
     cursor.execute('''
         SELECT s.date_time, b.client_name, b.client_chat_id, b.service
-        FROM slots s JOIN bookings b ON s.id = b.slot_id WHERE s.id = ?
+        FROM slots s JOIN bookings b ON s.id = b.slot_id WHERE s.id = ? AND s.status IN ('busy', 'pending')
     ''', (slot_id,))
     info = cursor.fetchone()
     
