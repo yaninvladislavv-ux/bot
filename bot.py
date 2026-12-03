@@ -1,16 +1,13 @@
 import sqlite3
-import os
 import telebot
 import threading
 import time
 from datetime import datetime, timedelta
 from telebot import types
 
-TOKEN = os.getenv("BOT_TOKEN")
-if not TOKEN:
-    raise ValueError("Ошибка: Переменная окружения BOT_TOKEN не задана!")
-
+TOKEN = '8596365651:AAEFsEmB2S0dUcivYmc3yt4e94uOZJ76d7A'
 MASTER_ID = 1496330005
+
 bot = telebot.TeleBot(TOKEN)
 
 # ================= BASE DATA MANAGEMENT =================
@@ -77,6 +74,17 @@ def update_past_slots():
     conn.commit()
     conn.close()
 
+# Сортировка окошек: месяц, день, часы, минуты.
+def slot_sort_key(date_time):
+    try:
+        # Високосный год позволяет корректно разобрать и 29.02.
+        dt = datetime.strptime(f"{date_time}.2000", "%d.%m %H:%M.%Y")
+        return (0, dt.month, dt.day, dt.hour, dt.minute)
+    except (ValueError, TypeError):
+        # Некорректные старые записи показываем в конце списка.
+        return (1, 0, 0, 0, 0)
+
+
 # ================= ИНТЕРФЕЙС МАСТЕРА (АДМИНКА) =================
 def get_master_keyboard():
     """Главное меню для мастера"""
@@ -90,8 +98,9 @@ def get_master_keyboard():
 def show_slots_for_delete(message):
     conn = sqlite3.connect('barbershop.db')
     cursor = conn.cursor()
-    cursor.execute("SELECT id, date_time FROM slots WHERE status = 'free' ORDER BY date_time ASC")
+    cursor.execute("SELECT id, date_time FROM slots WHERE status = 'free'")
     slots = cursor.fetchall()
+    slots.sort(key=lambda row: slot_sort_key(row[1]))
     conn.close()
 
     if not slots:
@@ -226,9 +235,9 @@ def show_bookings(message):
         FROM slots s 
         LEFT JOIN bookings b ON s.id = b.slot_id 
         WHERE s.status IN ('free', 'pending', 'busy')
-        ORDER BY s.date_time ASC
     ''')
     rows = cursor.fetchall()
+    rows.sort(key=lambda row: slot_sort_key(row[1]))
     conn.close()
 
     if not rows:
@@ -291,8 +300,9 @@ def show_bookings(message):
 def show_free_slots(message):
     conn = sqlite3.connect('barbershop.db')
     cursor = conn.cursor()
-    cursor.execute("SELECT date_time FROM slots WHERE status = 'free' ORDER BY date_time ASC")
+    cursor.execute("SELECT date_time FROM slots WHERE status = 'free'")
     slots = cursor.fetchall()
+    slots.sort(key=lambda row: slot_sort_key(row[0]))
     conn.close()
 
     if not slots:
@@ -309,8 +319,9 @@ def show_free_slots(message):
 def get_client_slots_keyboard():
     conn = sqlite3.connect('barbershop.db')
     cursor = conn.cursor()
-    cursor.execute("SELECT id, date_time FROM slots WHERE status = 'free' ORDER BY date_time ASC")
+    cursor.execute("SELECT id, date_time FROM slots WHERE status = 'free'")
     slots = cursor.fetchall()
+    slots.sort(key=lambda row: slot_sort_key(row[1]))
     conn.close()
 
     keyboard = types.InlineKeyboardMarkup()
@@ -345,9 +356,10 @@ def show_client_history(message):
     cursor.execute('''
         SELECT s.id, s.date_time, s.status, b.service 
         FROM slots s JOIN bookings b ON s.id = b.slot_id
-        WHERE b.client_chat_id = ? ORDER BY s.date_time ASC
+        WHERE b.client_chat_id = ?
     ''', (message.chat.id,))
     records = cursor.fetchall()
+    records.sort(key=lambda row: slot_sort_key(row[1]))
     conn.close()
 
     if not records:
@@ -664,9 +676,9 @@ def show_busy_slots_for_cancel(message):
         FROM slots s
         JOIN bookings b ON s.id = b.slot_id
         WHERE s.status IN ('busy', 'pending')
-        ORDER BY s.date_time ASC
     ''')
     busy_slots = cursor.fetchall()
+    busy_slots.sort(key=lambda row: slot_sort_key(row[1]))
     conn.close()
 
     if not busy_slots:
